@@ -32,31 +32,63 @@ CGUIPanelContainer::~CGUIPanelContainer(void) = default;
 
 bool CGUIPanelContainer::HitTest(const CPoint& point) const
 {
-  if (!CGUIControl::HitTest(point))
+  if (!CGUIControl::HitTest(point) || !m_layout)
     return false;
 
+  const float layoutWidth = m_layout->Size(HORIZONTAL);
+  const float layoutHeight = m_layout->Size(VERTICAL);
+  const float hitWidth = m_layout->GetHitWidth() > 0 ? m_layout->GetHitWidth() : layoutWidth;
+  const float hitHeight = m_layout->GetHitHeight() > 0 ? m_layout->GetHitHeight() : layoutHeight;
   // Empty space of the control outside of its items doesn't take the mouse.
-  return GetCursorFromPoint(point - CPoint(m_posX, m_posY) - m_renderOffset) >= 0;
+  return GetItemFromPoint(point - CPoint(m_posX, m_posY) - m_renderOffset, hitWidth, hitHeight,
+                          m_layout->GetHitOffset()) >= 0;
 }
 
 EVENT_RESULT CGUIPanelContainer::SendMouseEvent(const CPoint& point,
                                                 const KODI::MOUSE::CMouseEvent& event)
 {
+  CPoint childPoint(point);
+  m_transform.InverseTransformPosition(childPoint.x, childPoint.y);
   const bool rectangular = event.m_id == ACTION_MOUSE_WHEEL_UP ||
                            event.m_id == ACTION_MOUSE_WHEEL_DOWN ||
                            event.m_id == ACTION_GESTURE_NOTIFY ||
                            event.m_id == ACTION_GESTURE_BEGIN || event.m_id == ACTION_GESTURE_PAN ||
                            event.m_id == ACTION_GESTURE_END || event.m_id == ACTION_GESTURE_ABORT;
   if (!rectangular)
+  {
+    // A right click in the gap between items of a slot must not reach the window as a back action.
+    if (event.m_id == ACTION_MOUSE_RIGHT_CLICK && CanFocus() && !HitTest(childPoint) &&
+        IsInItemSlot(childPoint))
+      return EVENT_RESULT_HANDLED;
     return CGUIBaseContainer::SendMouseEvent(point, event);
+  }
 
-  CPoint childPoint(point);
-  m_transform.InverseTransformPosition(childPoint.x, childPoint.y);
   // The wheel and touch gestures scroll the panel from its gaps as well, not only
   // from an item hit area.
   if (!CanFocus() || !CGUIControl::HitTest(childPoint))
     return EVENT_RESULT_UNHANDLED;
   return OnMouseEvent(childPoint, event);
+}
+
+void CGUIPanelContainer::UnfocusFromPoint(const CPoint& point)
+{
+  const CPoint controlPoint = InverseTransformPoint(point);
+  // Move a pointer-hovered item out of the partly visible row when the pointer leaves it.
+  if (HasFocus() && !HitTest(controlPoint) && GetCursor() >= m_itemsPerPage * m_itemsPerRow)
+    SetCursor(GetCursor() - m_itemsPerRow);
+  CGUIBaseContainer::UnfocusFromPoint(point);
+}
+
+EVENT_RESULT CGUIPanelContainer::OnMouseEvent(const CPoint& point,
+                                              const KODI::MOUSE::CMouseEvent& event)
+{
+  const EVENT_RESULT result = CGUIBaseContainer::OnMouseEvent(point, event);
+  if (event.m_id == ACTION_GESTURE_END || event.m_id == ACTION_GESTURE_ABORT)
+  {
+    if (GetCursor() >= m_itemsPerPage * m_itemsPerRow)
+      SetCursor(m_itemsPerPage * m_itemsPerRow - 1);
+  }
+  return result;
 }
 
 void CGUIPanelContainer::Process(unsigned int currentTime, CDirtyRegionList &dirtyregions)
@@ -215,6 +247,10 @@ void CGUIPanelContainer::Render()
 
 bool CGUIPanelContainer::OnAction(const CAction &action)
 {
+  // Move a pointer-hovered item out of the partly visible row before handling the action.
+  if (GetCursor() >= m_itemsPerPage * m_itemsPerRow)
+    SelectItem(GetSelectedItem());
+
   switch (action.GetID())
   {
   case ACTION_PAGE_UP:
@@ -347,6 +383,8 @@ void CGUIPanelContainer::OnDown()
 
 bool CGUIPanelContainer::MoveDown(bool wrapAround)
 {
+  if (GetCursor() >= m_itemsPerPage * m_itemsPerRow)
+    SelectItem(GetSelectedItem());
   if (GetCursor() + m_itemsPerRow < m_itemsPerPage * m_itemsPerRow && (GetOffset() + 1 + GetCursor() / m_itemsPerRow) * m_itemsPerRow < (int)m_items.size())
   { // move to last item if necessary
     if ((GetOffset() + 1)*m_itemsPerRow + GetCursor() >= (int)m_items.size())
@@ -394,6 +432,8 @@ bool CGUIPanelContainer::MoveUp(bool wrapAround)
 
 bool CGUIPanelContainer::MoveLeft(bool wrapAround)
 {
+  if (GetCursor() >= m_itemsPerPage * m_itemsPerRow)
+    SelectItem(GetSelectedItem());
   int col = GetCursor() % m_itemsPerRow;
   if (col > 0)
     SetCursor(GetCursor() - 1);
@@ -410,6 +450,8 @@ bool CGUIPanelContainer::MoveLeft(bool wrapAround)
 
 bool CGUIPanelContainer::MoveRight(bool wrapAround)
 {
+  if (GetCursor() >= m_itemsPerPage * m_itemsPerRow)
+    SelectItem(GetSelectedItem());
   int col = GetCursor() % m_itemsPerRow;
   if (col + 1 < m_itemsPerRow && GetOffset() * m_itemsPerRow + GetCursor() + 1 < (int)m_items.size())
     SetCursor(GetCursor() + 1);
@@ -452,9 +494,10 @@ void CGUIPanelContainer::ValidateOffset()
 
 void CGUIPanelContainer::SetCursor(int cursor)
 {
-  // exceeds the number of items the panel can hold
-  if (cursor > m_itemsPerPage * m_itemsPerRow - 1)
-    cursor = m_itemsPerPage * m_itemsPerRow - 1;
+  // Exceeds the number of items the panel can hold. Include the row that
+  // can be partly visible below the last full row.
+  if (cursor > (m_itemsPerPage + 1) * m_itemsPerRow - 1)
+    cursor = (m_itemsPerPage + 1) * m_itemsPerRow - 1;
 
   // exceeds the number of items being displayed
   const int itemsOn = static_cast<int>(m_items.size()) - 1 - GetOffset() * m_itemsPerRow;
@@ -520,39 +563,98 @@ int CGUIPanelContainer::CorrectOffset(int offset, int cursor) const
   return offset * m_itemsPerRow + cursor;
 }
 
-int CGUIPanelContainer::GetCursorFromPoint(const CPoint &point, CPoint *itemPoint) const
+int CGUIPanelContainer::GetItemFromPoint(const CPoint& point,
+                                         float hitWidth,
+                                         float hitHeight,
+                                         const CPoint& hitOffset) const
 {
-  if (!m_layout)
-    return -1;
+  const bool vertical = m_orientation == VERTICAL;
+  const float layoutWidth = m_layout->Size(HORIZONTAL);
+  const float layoutHeight = m_layout->Size(VERTICAL);
 
-  float sizeX = m_orientation == VERTICAL ? m_layout->Size(HORIZONTAL) : m_layout->Size(VERTICAL);
-  float sizeY = m_orientation == VERTICAL ? m_layout->Size(VERTICAL) : m_layout->Size(HORIZONTAL);
+  const float hitSizeX = vertical ? hitWidth : hitHeight;
+  const float hitSizeY = vertical ? hitHeight : hitWidth;
+  const float pitchX = vertical ? layoutWidth : layoutHeight;
+  const float pitchY = vertical ? layoutHeight : layoutWidth;
+  int firstRow = static_cast<int>(m_scroller.GetValue() / pitchY) - 1;
+  if (firstRow < 0)
+    firstRow = 0;
+  const float scrollShift = m_scroller.GetValue() - firstRow * pitchY;
 
-  float posY = m_orientation == VERTICAL ? point.y : point.x;
-  for (int y = 0; y < m_itemsPerPage + 1; y++) // +1 to ensure if we have a half item we can select it
+  float posY = vertical ? point.y + scrollShift - hitOffset.y : point.x + scrollShift - hitOffset.x;
+  for (int y = 0; y < m_itemsPerPage + 3; y++)
   {
-    float posX = m_orientation == VERTICAL ? point.x : point.y;
+    float posX = vertical ? point.x - hitOffset.x : point.y - hitOffset.y;
     for (int x = 0; x < m_itemsPerRow; x++)
     {
-      int item = x + y * m_itemsPerRow;
-      if (posX < sizeX && posY < sizeY && item + GetOffset() < (int)m_items.size())
+      const int item = x + (firstRow + y) * m_itemsPerRow;
+      if (posX >= 0 && posX < hitSizeX && posY >= 0 && posY < hitSizeY &&
+          item < static_cast<int>(m_items.size()))
       { // found
         return item;
       }
-      posX -= sizeX;
+      posX -= pitchX;
     }
-    posY -= sizeY;
+    posY -= pitchY;
   }
   return -1;
 }
 
+bool CGUIPanelContainer::IsInItemSlot(const CPoint& point) const
+{
+  if (!CGUIControl::HitTest(point) || !m_layout)
+    return false;
+
+  const float layoutWidth = m_layout->Size(HORIZONTAL);
+  const float layoutHeight = m_layout->Size(VERTICAL);
+  const CPoint itemPoint = point - CPoint(m_posX, m_posY) - m_renderOffset;
+  // Items can be drawn past the end of their slot, so test the slot at the hit offset as well.
+  return GetItemFromPoint(itemPoint, layoutWidth, layoutHeight, CPoint()) >= 0 ||
+         GetItemFromPoint(itemPoint, layoutWidth, layoutHeight, m_layout->GetHitOffset()) >= 0;
+}
+
 bool CGUIPanelContainer::SelectItemFromPoint(const CPoint &point)
 {
-  int cursor = GetCursorFromPoint(point - m_renderOffset);
-  if (cursor < 0)
+  if (!m_layout)
     return false;
-  SetCursor(cursor);
+
+  const float layoutWidth = m_layout->Size(HORIZONTAL);
+  const float layoutHeight = m_layout->Size(VERTICAL);
+  const float hitWidth = m_layout->GetHitWidth() > 0 ? m_layout->GetHitWidth() : layoutWidth;
+  const float hitHeight = m_layout->GetHitHeight() > 0 ? m_layout->GetHitHeight() : layoutHeight;
+  const int item =
+      GetItemFromPoint(point - m_renderOffset, hitWidth, hitHeight, m_layout->GetHitOffset());
+  if (item < 0)
+    return false;
+
+  const int cursor = item - GetOffset() * m_itemsPerRow;
+  if (cursor >= 0 && cursor < (m_itemsPerPage + 1) * m_itemsPerRow)
+    SetCursor(cursor);
+  else
+    SelectItem(item);
   return true;
+}
+
+bool CGUIPanelContainer::OnMouseOver(const CPoint& point)
+{
+  if (m_layout && !IsWaitingForScrollEnd())
+  {
+    const float layoutWidth = m_layout->Size(HORIZONTAL);
+    const float layoutHeight = m_layout->Size(VERTICAL);
+    const float hitWidth = m_layout->GetHitWidth() > 0 ? m_layout->GetHitWidth() : layoutWidth;
+    const float hitHeight = m_layout->GetHitHeight() > 0 ? m_layout->GetHitHeight() : layoutHeight;
+    const int item = GetItemFromPoint(point - CPoint(m_posX, m_posY) - m_renderOffset, hitWidth,
+                                      hitHeight, m_layout->GetHitOffset());
+    if (item >= 0)
+    {
+      const int cursor = item - GetOffset() * m_itemsPerRow;
+      // Do not scroll the panel back when the pointer moves over a visible item
+      // outside the selectable rows while the panel is scrolling.
+      if (cursor >= 0 && cursor < (m_itemsPerPage + 1) * m_itemsPerRow)
+        SetCursor(cursor);
+    }
+  }
+  return CGUIControl::OnMouseOver(point);
 }
 
 int CGUIPanelContainer::GetCurrentRow() const

@@ -38,6 +38,7 @@ public:
   float GetWidth() const override;
   float GetHeight() const override;
   bool HitTest(const CPoint& point) const override;
+  bool HitTest(const CPoint& point, bool rightClick) const;
   CRect CalcRenderRegion() const override;
   virtual float Size() const;
   void SetInvalid() override;
@@ -76,8 +77,8 @@ protected:
   EVENT_RESULT OnMouseEvent(const CPoint& point, const KODI::MOUSE::CMouseEvent& event) override;
   bool IsControlOnScreen(float pos, const CGUIControl* control) const;
   bool IsControlPartlyOnScreen(float pos, const CGUIControl* control) const;
-  bool HitTestChild(const CGUIControl* child, const CPoint& point) const;
-  CGUIControl* GetTopmostChild(const CPoint& point, CPoint& pointInControl) const;
+  bool HitTestChild(const CGUIControl* child, const CPoint& point, bool rightClick) const;
+  CGUIControl* GetTopmostChild(const CPoint& point, CPoint& pointInControl, bool rightClick) const;
   void ValidateOffset();
   void CalculateItemGap();
   inline float Size(const CGUIControl *control) const;
